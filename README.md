@@ -21,7 +21,7 @@ The example configuration [`esp32s2da.yaml`](esp32s2da.yaml) is a complete
 firmware for the **ESP32-S2-DA** board (`board-config/esp32s2da.yaml` of esp32-evse).
 It is validated and compiled with ESPHome 2026.10 (ESP-IDF), and the firmware logic is
 exercised in a simulation on the ESPHome host platform ([`tests/sim`](tests/sim)).
-**It has not been tested on the real hardware yet**, see [Safety](#safety).
+It has been tested on two real hardware boards.
 
 The ADC inputs (pilot feedback, current, voltage) are standard `adc` sensors that the
 components sample through ESPHome's `VoltageSampler` interface. This way they share the
