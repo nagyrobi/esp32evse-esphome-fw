@@ -56,6 +56,12 @@ BINARY_SENSORS = {
         *_FAULT,
         cv.UNDEFINED,
     ),
+    # the relay would switch on too often (not an esp32-evse error code)
+    "relay_cycling": (
+        EvseBinarySensorType.BINARY_SENSOR_RELAY_CYCLING,
+        *_FAULT,
+        cv.UNDEFINED,
+    ),
     # any error (state E)
     "error": (
         EvseBinarySensorType.BINARY_SENSOR_ERROR,

@@ -158,6 +158,8 @@ static void setup() {
 
   // EVSE:
   evse.reset();
+  // every measurement is used, like in esp32-evse (the debounce has its own tests)
+  evse.set_pilot_debounce(1);
   hal.ac_relay_mock_state = false;
   hal.pilot_mock_state = PILOT_MOCK_STATE_HIGH;
 
@@ -1338,6 +1340,188 @@ TEST(limits_return_to_defaults_after_error_or_not_available) {
   evse.process();
   ASSERT_EVSE(EvseState::F, PILOT_MOCK_STATE_LOW, false);
   ASSERT_LIMITS(5000, 3600, 500);
+}
+
+// ===========================================================================
+// Pilot debounce and relay protection
+
+// EV connects with the pilot debounce: A -> B1 -> B2
+static void ev_connect_sequence_debounced() {
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  evse.process();
+  ASSERT_EVSE(EvseState::A, PILOT_MOCK_STATE_HIGH, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::B1, PILOT_MOCK_STATE_HIGH, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  hal.pilot_mock_down_voltage_n12 = true;
+}
+
+// A single measurement of another pilot voltage does not change the state
+TEST(pilot_debounce_single_measurement) {
+  evse.set_pilot_debounce(PILOT_DEBOUNCE);
+  ev_connect_sequence_debounced();
+
+  // one 6V measurement: stays in B2, the relay stays off
+  hal.pilot_mock_up_voltage = PilotVoltage::V6;
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+
+  // EV requests charging: B2 -> C2 after PILOT_DEBOUNCE measurements
+  hal.pilot_mock_up_voltage = PilotVoltage::V6;
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::C2, PILOT_MOCK_STATE_PWM, true);
+
+  // one 9V measurement while charging: stays in C2, the relay stays on
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  evse.process();
+  ASSERT_EVSE(EvseState::C2, PILOT_MOCK_STATE_PWM, true);
+  hal.pilot_mock_up_voltage = PilotVoltage::V6;
+  evse.process();
+  ASSERT_EVSE(EvseState::C2, PILOT_MOCK_STATE_PWM, true);
+
+  // EV stops charging: C2 -> B2 after PILOT_DEBOUNCE measurements
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  evse.process();
+  ASSERT_EVSE(EvseState::C2, PILOT_MOCK_STATE_PWM, true);
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+
+  // EV disconnects: B2 -> A
+  hal.pilot_mock_up_voltage = PilotVoltage::V12;
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::A, PILOT_MOCK_STATE_HIGH, false);
+}
+
+// Measurements switching between 9V and 6V do not switch the relay
+TEST(pilot_debounce_alternating_measurements) {
+  evse.set_pilot_debounce(PILOT_DEBOUNCE);
+  ev_connect_sequence_debounced();
+  for (int i = 0; i < 20; i++) {
+    hal.pilot_mock_up_voltage = (i % 2) ? PilotVoltage::V9 : PilotVoltage::V6;
+    evse.process();
+    ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  }
+}
+
+// The measurements while the pilot is -12V (E, F) are not used after it
+TEST(pilot_debounce_after_error) {
+  evse.set_pilot_debounce(PILOT_DEBOUNCE);
+
+  // pilot fault: A -> E after PILOT_DEBOUNCE measurements
+  hal.pilot_mock_up_voltage = PilotVoltage::V1;
+  evse.process();
+  ASSERT_EVSE(EvseState::A, PILOT_MOCK_STATE_HIGH, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::E, PILOT_MOCK_STATE_LOW, false);
+
+  // the error clears after 1 min: E -> A
+  hal.step(61000);
+  evse.process();
+  ASSERT_EVSE(EvseState::A, PILOT_MOCK_STATE_HIGH, false);
+
+  // the first measurement with +12V is used: A -> B1
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  evse.process();
+  ASSERT_EVSE(EvseState::B1, PILOT_MOCK_STATE_HIGH, false);
+}
+
+// Charging stopped and started RELAY_CYCLING_COUNT times by the EV
+static void relay_cycles(int count, uint32_t interval) {
+  for (int i = 0; i < count; i++) {
+    hal.step(interval);
+    hal.pilot_mock_up_voltage = PilotVoltage::V9;
+    evse.process();
+    ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+    hal.pilot_mock_up_voltage = PilotVoltage::V6;
+    evse.process();
+    ASSERT_EVSE(EvseState::C2, PILOT_MOCK_STATE_PWM, true);
+  }
+}
+
+// Relay switched on RELAY_CYCLING_COUNT times, then the relay cycling error
+static void relay_cycling_error() {
+  ev_connect_sequence();
+  ev_charge_sequence();
+  relay_cycles(RELAY_CYCLING_COUNT - 1, 1000);
+
+  // once more within RELAY_CYCLING_TIME: error, the relay stays off
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  hal.pilot_mock_up_voltage = PilotVoltage::V6;
+  evse.process();
+  ASSERT_EVSE(EvseState::E, PILOT_MOCK_STATE_LOW, false);
+  TEST_ASSERT_EQUAL(ERR_RELAY_CYCLING_BIT, evse.get_error());
+}
+
+// The relay switches on at most RELAY_CYCLING_COUNT times within RELAY_CYCLING_TIME
+TEST(relay_cycling) {
+  relay_cycling_error();
+
+  // not cleared after 1 min like the pilot fault
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  hal.step(61000);
+  evse.process();
+  ASSERT_EVSE(EvseState::E, PILOT_MOCK_STATE_LOW, false);
+
+  // cleared after RELAY_CYCLING_WAIT_TIME: E -> A, then charging again
+  hal.step(RELAY_CYCLING_WAIT_TIME - 61000 + 1000);
+  evse.process();
+  ASSERT_EVSE(EvseState::A, PILOT_MOCK_STATE_HIGH, false);
+  TEST_ASSERT_EQUAL(0, evse.get_error());
+  evse.process();
+  ASSERT_EVSE(EvseState::B1, PILOT_MOCK_STATE_HIGH, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  ev_charge_sequence();
+}
+
+// The clear error button allows switching on again right away
+TEST(relay_cycling_clear_error) {
+  relay_cycling_error();
+
+  hal.pilot_mock_up_voltage = PilotVoltage::V9;
+  TEST_ASSERT_TRUE(evse.clear_error());
+  evse.process();
+  ASSERT_EVSE(EvseState::A, PILOT_MOCK_STATE_HIGH, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::B1, PILOT_MOCK_STATE_HIGH, false);
+  evse.process();
+  ASSERT_EVSE(EvseState::B2, PILOT_MOCK_STATE_PWM, false);
+  ev_charge_sequence();
+  relay_cycles(RELAY_CYCLING_COUNT - 1, 1000);
+  TEST_ASSERT_EQUAL(0, evse.get_error());
+}
+
+// Switching on less often is not limited
+TEST(relay_cycling_slow) {
+  ev_connect_sequence();
+  ev_charge_sequence();
+  relay_cycles(3 * RELAY_CYCLING_COUNT, RELAY_CYCLING_TIME / (RELAY_CYCLING_COUNT - 1) + 1000);
+  TEST_ASSERT_EQUAL(0, evse.get_error());
+}
+
+// Charging stopped and allowed again while the relay is still on (C1 wait): not counted
+TEST(relay_cycling_relay_kept_on) {
+  ev_connect_sequence();
+  ev_charge_sequence();
+  for (int i = 0; i < 3 * RELAY_CYCLING_COUNT; i++) {
+    evse.set_enabled(false);
+    evse.process();
+    ASSERT_EVSE(EvseState::C1, PILOT_MOCK_STATE_HIGH, true);
+    evse.set_enabled(true);
+    evse.process();
+    ASSERT_EVSE(EvseState::C2, PILOT_MOCK_STATE_PWM, true);
+  }
+  TEST_ASSERT_EQUAL(0, evse.get_error());
 }
 
 TEST(state_strings) {

@@ -333,6 +333,8 @@ binary_sensor:
       name: Temperature high
     temperature_fault:
       name: Temperature fault
+    relay_cycling:
+      name: Relay cycling
     error:
       name: Error
     limit_reached:

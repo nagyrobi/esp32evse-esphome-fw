@@ -21,6 +21,10 @@
 //  * The limits return to their defaults when a session ends, and setting a default limit
 //    also sets the limit. The original applied the defaults only at boot, and a changed
 //    limit stayed until the reboot.
+//  * A new pilot voltage is used only after it was measured PILOT_DEBOUNCE times in a row,
+//    so a single disturbed measurement does not change the state and switch the relay.
+//  * The relay switches on at most RELAY_CYCLING_COUNT times within RELAY_CYCLING_TIME,
+//    another request sets the relay cycling error (e.g. pilot voltage at a level threshold).
 //  * When all errors clear, the state machine restarts from state A. The original
 //    resumed the state from before the error (e.g. C2 -> relay on) when a non
 //    auto-clear error (temperature) cleared.
@@ -67,10 +71,12 @@ static constexpr uint32_t ERR_RCM_TRIGGERED_BIT = 1UL << 4;
 static constexpr uint32_t ERR_RCM_SELFTEST_FAULT_BIT = 1UL << 5;
 static constexpr uint32_t ERR_TEMPERATURE_HIGH_BIT = 1UL << 6;
 static constexpr uint32_t ERR_TEMPERATURE_FAULT_BIT = 1UL << 7;
+/// The relay would switch on too often (not in esp32-evse)
+static constexpr uint32_t ERR_RELAY_CYCLING_BIT = 1UL << 8;
 
-/// Errors cleared automatically after ERROR_WAIT_TIME
-static constexpr uint32_t ERR_AUTO_CLEAR_BITS =
-    ERR_PILOT_FAULT_BIT | ERR_DIODE_SHORT_BIT | ERR_RCM_TRIGGERED_BIT | ERR_RCM_SELFTEST_FAULT_BIT;
+/// Errors cleared automatically after ERROR_WAIT_TIME (relay cycling: RELAY_CYCLING_WAIT_TIME)
+static constexpr uint32_t ERR_AUTO_CLEAR_BITS = ERR_PILOT_FAULT_BIT | ERR_DIODE_SHORT_BIT | ERR_RCM_TRIGGERED_BIT |
+                                                ERR_RCM_SELFTEST_FAULT_BIT | ERR_RELAY_CYCLING_BIT;
 
 static constexpr uint8_t LIMIT_CONSUMPTION_BIT = 1 << 0;
 static constexpr uint8_t LIMIT_CHARGING_TIME_BIT = 1 << 1;
@@ -85,6 +91,13 @@ static constexpr uint32_t UNDER_POWER_TIME = 60000;         // ms, time under th
 static constexpr uint32_t C1_D1_AC_RELAY_WAIT_TIME = 6000;  // ms
 static constexpr uint8_t TEMP_THRESHOLD_MIN = 40;           // °C
 static constexpr uint8_t TEMP_THRESHOLD_MAX = 80;           // °C
+
+/// Measurements in a row to use a new pilot voltage (one measurement every 50 ms)
+static constexpr uint8_t PILOT_DEBOUNCE = 2;
+/// The relay switches on at most RELAY_CYCLING_COUNT times within RELAY_CYCLING_TIME
+static constexpr uint8_t RELAY_CYCLING_COUNT = 5;
+static constexpr uint32_t RELAY_CYCLING_TIME = 60000;        // ms
+static constexpr uint32_t RELAY_CYCLING_WAIT_TIME = 300000;  // ms, auto clear of the relay cycling error
 
 /// Value of EvseHal::energy_meter_get_power() when the power is unknown
 static constexpr uint32_t POWER_UNKNOWN = UINT32_MAX;
@@ -148,6 +161,9 @@ class EvseCore {
   void reset();
   /// Main loop of the state machine, call every 50ms
   void process();
+  /// Measurements in a row needed to use a new pilot voltage, 1 = every measurement is used
+  /// (like esp32-evse)
+  void set_pilot_debounce(uint8_t measurements) { this->pilot_debounce_ = measurements > 0 ? measurements : 1; }
 
   /// Current state, E when there is any error
   EvseState get_state() const { return this->error_ ? EvseState::E : this->state_; }
@@ -178,10 +194,11 @@ class EvseCore {
   void authorize();
   bool is_pending_auth() const;
 
-  /// Clear the pilot fault, diode short and RCM errors now, without waiting ERROR_WAIT_TIME.
+  /// Clear the pilot fault, diode short, RCM and relay cycling errors now, without waiting.
   /// The state machine restarts from state A, so an error that is still present is detected
   /// again. Temperature errors are not affected, they clear when the temperature is normal.
-  /// Returns false when there was no such error.
+  /// The relay may switch on RELAY_CYCLING_COUNT times again. Returns false when there was
+  /// no such error.
   bool clear_error();
   bool is_authorized() const { return this->authorized_; }
 
@@ -238,6 +255,9 @@ class EvseCore {
 
   void set_timeout_(uint64_t *to, uint32_t ms);
   bool is_expired_(uint64_t *to);
+  PilotVoltage debounce_pilot_(PilotVoltage measured);
+  void set_ac_relay_(bool state);
+  bool relay_cycling_();
   void set_error_bits_(uint32_t bits);
   void clear_error_bits_(uint32_t bits);
   void set_pilot_(PilotState pilot_state);
@@ -282,6 +302,16 @@ class EvseCore {
   uint64_t c1_d1_ac_relay_wait_to_{0};
   uint8_t max_charging_current_{32};
   PilotState pilot_state_{PilotState::V12};
+  // pilot debounce
+  uint8_t pilot_debounce_{PILOT_DEBOUNCE};
+  bool pilot_voltage_valid_{false};
+  PilotVoltage pilot_voltage_{PilotVoltage::V12};  // pilot voltage used by the state machine
+  PilotVoltage pilot_candidate_{PilotVoltage::V12};
+  uint8_t pilot_candidate_count_{0};
+  // relay
+  bool ac_relay_{false};
+  uint64_t relay_on_times_[RELAY_CYCLING_COUNT]{};  // ms, the last switch on times
+  uint8_t relay_on_index_{0};                       // oldest entry of relay_on_times_
 };
 
 }  // namespace evse

@@ -61,7 +61,10 @@ bool EvseCore::is_expired_(uint64_t *to) {
 void EvseCore::set_error_bits_(uint32_t bits) {
   this->error_ |= bits;
   if (bits & ERR_AUTO_CLEAR_BITS) {
-    this->set_timeout_(&this->error_wait_to_, ERROR_WAIT_TIME);
+    // a later error does not shorten the wait time of the relay cycling error
+    uint64_t to = this->hal_->now_ms() + ((bits & ERR_RELAY_CYCLING_BIT) ? RELAY_CYCLING_WAIT_TIME : ERROR_WAIT_TIME);
+    if (to > this->error_wait_to_)
+      this->error_wait_to_ = to;
   }
 }
 
@@ -83,8 +86,50 @@ uint16_t EvseCore::pilot_current_() const {
   return this->charging_current_ < max ? this->charging_current_ : max;
 }
 
+// A new pilot voltage is used when it was measured pilot_debounce_ times in a row, so a single
+// disturbed measurement (e.g. when the relay switches) does not change the state.
+PilotVoltage EvseCore::debounce_pilot_(PilotVoltage measured) {
+  if (!this->pilot_voltage_valid_) {
+    // first measurement after boot, or after the pilot was -12V (states E and F)
+    this->pilot_voltage_ = measured;
+    this->pilot_voltage_valid_ = true;
+    this->pilot_candidate_count_ = 0;
+  } else if (measured == this->pilot_voltage_) {
+    this->pilot_candidate_count_ = 0;
+  } else {
+    if (this->pilot_candidate_count_ == 0 || measured != this->pilot_candidate_) {
+      this->pilot_candidate_ = measured;
+      this->pilot_candidate_count_ = 0;
+    }
+    if (++this->pilot_candidate_count_ >= this->pilot_debounce_) {
+      this->pilot_voltage_ = measured;
+      this->pilot_candidate_count_ = 0;
+    }
+  }
+  return this->pilot_voltage_;
+}
+
+void EvseCore::set_ac_relay_(bool state) {
+  if (state && !this->ac_relay_) {
+    this->relay_on_times_[this->relay_on_index_] = this->hal_->now_ms();
+    this->relay_on_index_ = (this->relay_on_index_ + 1) % RELAY_CYCLING_COUNT;
+  }
+  this->ac_relay_ = state;
+  this->hal_->ac_relay_set_state(state);
+}
+
+// The relay switched on RELAY_CYCLING_COUNT times within RELAY_CYCLING_TIME already
+bool EvseCore::relay_cycling_() {
+  uint64_t oldest = this->relay_on_times_[this->relay_on_index_];
+  return oldest != 0 && this->hal_->now_ms() - oldest < RELAY_CYCLING_TIME;
+}
+
 void EvseCore::set_pilot_(PilotState pilot_state) {
   if (this->pilot_state_ != pilot_state) {
+    if (this->pilot_state_ == PilotState::N12V) {
+      // the measurements with -12V are not valid for the next state
+      this->pilot_voltage_valid_ = false;
+    }
     this->pilot_state_ = pilot_state;
     switch (pilot_state) {
       case PilotState::V12:
@@ -136,7 +181,7 @@ void EvseCore::enter_new_state_(EvseState state) {
     case EvseState::E:
     case EvseState::F:
       this->set_pilot_(state == EvseState::A ? PilotState::V12 : PilotState::N12V);
-      this->hal_->ac_relay_set_state(false);
+      this->set_ac_relay_(false);
       this->c1_d1_ac_relay_wait_to_ = 0;
       this->authorized_ = false;
       this->reached_limit_ = 0;
@@ -157,14 +202,14 @@ void EvseCore::enter_new_state_(EvseState state) {
       break;
     case EvseState::B1:
       this->set_pilot_(PilotState::V12);
-      this->hal_->ac_relay_set_state(false);
+      this->set_ac_relay_(false);
       this->c1_d1_ac_relay_wait_to_ = 0;
       this->perform_rcm_selftest_();
       this->hal_->energy_meter_start_session();
       break;
     case EvseState::B2:
       this->set_pilot_(PilotState::PWM);
-      this->hal_->ac_relay_set_state(false);
+      this->set_ac_relay_(false);
       break;
     case EvseState::C1:
     case EvseState::D1:
@@ -174,7 +219,7 @@ void EvseCore::enter_new_state_(EvseState state) {
     case EvseState::C2:
     case EvseState::D2:
       this->set_pilot_(PilotState::PWM);
-      this->hal_->ac_relay_set_state(true);
+      this->set_ac_relay_(true);
       break;
   }
 }
@@ -280,9 +325,10 @@ void EvseCore::check_other_error_conditions_() {
 }
 
 void EvseCore::process() {
-  PilotVoltage pilot_voltage;
+  PilotVoltage measured_voltage;
   bool pilot_down_voltage_n12;
-  this->hal_->pilot_measure(&pilot_voltage, &pilot_down_voltage_n12);
+  this->hal_->pilot_measure(&measured_voltage, &pilot_down_voltage_n12);
+  PilotVoltage pilot_voltage = this->debounce_pilot_(measured_voltage);
 
   if (this->is_expired_(&this->error_wait_to_)) {
     this->clear_error_bits_(ERR_AUTO_CLEAR_BITS);
@@ -351,7 +397,7 @@ void EvseCore::process() {
         this->check_authorization_();
         if (this->is_expired_(&this->c1_d1_ac_relay_wait_to_)) {
           ESP_LOGW(TAG, "Force switch off ac relay");
-          this->hal_->ac_relay_set_state(false);
+          this->set_ac_relay_(false);
           if (!this->available_) {
             this->state_ = EvseState::F;
             break;
@@ -380,7 +426,7 @@ void EvseCore::process() {
         this->check_authorization_();
         if (this->is_expired_(&this->c1_d1_ac_relay_wait_to_)) {
           ESP_LOGW(TAG, "Force switch off ac relay");
-          this->hal_->ac_relay_set_state(false);
+          this->set_ac_relay_(false);
           if (!this->available_) {
             this->state_ = EvseState::F;
             break;
@@ -411,6 +457,13 @@ void EvseCore::process() {
     if (this->reached_limit_ != 0 && prev_reached_limit == 0) {
       ESP_LOGI(TAG, "Reached limit %u", (unsigned) this->reached_limit_);
     }
+
+    // protect the relay against switching on and off too fast
+    if (evse_state_is_charging(this->state_) && !this->ac_relay_ && this->relay_cycling_()) {
+      ESP_LOGW(TAG, "Relay switched on %u times within %" PRIu32 "s, not again", (unsigned) RELAY_CYCLING_COUNT,
+               RELAY_CYCLING_TIME / 1000);
+      this->set_error_bits_(ERR_RELAY_CYCLING_BIT);
+    }
   }
 
   EvseState new_state = this->get_state();  // getter method detect error state
@@ -432,7 +485,7 @@ void EvseCore::process() {
 void EvseCore::init() {
   this->pilot_state_ = PilotState::V12;
   this->hal_->pilot_set_level(true);
-  this->hal_->ac_relay_set_state(false);
+  this->set_ac_relay_(false);
 }
 
 void EvseCore::reset() {
@@ -460,6 +513,13 @@ void EvseCore::reset() {
   this->peak_power_ = 0;
   this->c1_d1_ac_relay_wait_to_ = 0;
   this->pilot_state_ = PilotState::V12;
+  this->pilot_debounce_ = PILOT_DEBOUNCE;
+  this->pilot_voltage_valid_ = false;
+  this->pilot_candidate_count_ = 0;
+  this->ac_relay_ = false;
+  for (auto &time : this->relay_on_times_)
+    time = 0;
+  this->relay_on_index_ = 0;
 }
 
 bool EvseCore::set_max_charging_current(uint8_t max_charging_current) {
@@ -521,6 +581,9 @@ bool EvseCore::clear_error() {
   this->error_wait_to_ = 0;
   this->clear_error_bits_(ERR_AUTO_CLEAR_BITS);
   this->state_ = EvseState::A;
+  // the relay may switch on RELAY_CYCLING_COUNT times again
+  for (auto &time : this->relay_on_times_)
+    time = 0;
   return true;
 }
 
