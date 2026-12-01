@@ -165,8 +165,9 @@ config entity category by default). Default `restore_mode: RESTORE_DEFAULT_ON`, 
 `E`, `F`) and `errors` (comma separated error codes or `none`).
 
 **Binary sensors** (`platform: evse`): the error codes `pilot_fault`, `diode_short`,
-`rcm_triggered`, `rcm_selftest_fault`, `temperature_high`, `temperature_fault` and
-`error` (any error), in the diagnostic entity category by default; and `limit_reached`,
+`rcm_triggered`, `rcm_selftest_fault`, `temperature_high`, `temperature_fault`,
+`relay_cycling` (see [Relay protection](#relay-protection)) and `error` (any error), in the
+diagnostic entity category by default; and `limit_reached`,
 `pending_authorization`, `vehicle_connected` (states B1–D2), `charging` (C2, D2).
 
 **Sensors** (`platform: evse`): `session_energy` (Wh), `session_time` (s),
@@ -201,8 +202,9 @@ warning), and blinks fast on errors.
 
 **Button** (`platform: evse`, diagnostic entity category by default): `clear_error` leaves
 the error state now instead of after 60 s (pilot fault, diode short, RCM triggered, RCM
-self test fault). The state machine restarts from state A, so a fault that is still
-present trips again, and after an RCM error the RCM self test runs again before charging.
+self test fault) or 5 min (relay cycling). The state machine restarts from state A, so a
+fault that is still present trips again, and after an RCM error the RCM self test runs
+again before charging. After a relay cycling error the relay may switch on 5 times again.
 Temperature errors are not cleared, they clear when the temperature is back to normal.
 
 ### Third party energy meter
@@ -293,13 +295,49 @@ Inputs that the EVSE reads from other entities are different:
 | F | not available | −12 V | off | off | blink 500/500 ms |
 
 Charging is allowed when the EVSE is enabled, available, authorized, no limit is reached
-and the RCM self test passed. Pilot fault, diode short and RCM errors clear after 60 s
-or with the `clear_error` button, temperature errors when the temperature is back to
-normal.
+and the RCM self test passed. Pilot fault, diode short and RCM errors clear after 60 s,
+the relay cycling error after 5 min, or all of them with the `clear_error` button;
+temperature errors clear when the temperature is back to normal.
 
 The `Evse` object can also be used from lambdas, e.g.
 `id(evse_controller).authorize();`, `id(evse_controller).clear_error();`,
 `id(evse_controller).set_charging_current(10.5);`, `id(evse_controller).get_state()`.
+
+### Relay protection
+
+The pilot is measured every 50 ms. A new pilot voltage (vehicle state) is used only after
+it was measured twice in a row, so a single disturbed measurement, e.g. when the
+contactor switches, does not change the state. Every state change takes up to 50 ms
+longer than in esp32-evse.
+
+The relay switches on at most 5 times within 1 minute. When the state machine would
+switch it on once more, it stops with the `relay_cycling` error (state E, relay off),
+which clears after 5 minutes or with the `clear_error` button. This protects the
+contactor when the state switches between B2 and C2 quickly, whatever the reason. Normal
+charging, with pauses of the vehicle or charging started and stopped by an automation,
+does not reach it.
+
+#### Fast switching between B2 and C2
+
+The state switches between B2 and C2 when the measured pilot high voltage is around the
+9 V / 6 V threshold (`levels[1]`, 2099 mV by default). The levels are the midpoints
+between the nominal voltages, about 150 mV (1.5 V of pilot) away from each. Usual reasons:
+
+* The measured voltage of state B or C is close to the threshold: the front end or the
+  ADC of the board differ from the esp32-evse calibration, the resistors of the vehicle
+  or the EV simulator are at the end of their tolerance, or the measurement is noisy.
+  Enable the `pilot_high_voltage` sensor and compare it with `levels` in state B and in
+  state C, at the lowest and the highest charging current. Adjust `levels` when a reading
+  is within about 100 mV of a threshold.
+* Switching the relay disturbs the pilot measurement: a contactor coil without
+  suppression, the inrush of the vehicle charger, a bad PE connection, the pilot wire
+  next to the power wires. The log shows `Enter B2 state` right after `Set AC relay ON`,
+  then C2 again: the relay itself keeps the switching going.
+* The vehicle switches between B and C itself, e.g. when it does not get the supply it
+  expects. This is usually slower, seconds instead of 100 ms.
+
+With `logger: level: VERY_VERBOSE` every measurement is logged (`Pilot measure: … mV -
+… mV`), useful for a short test.
 
 ### Differences from esp32-evse
 
@@ -320,6 +358,9 @@ The state machine (`components/evse/evse_core.*`) is a line by line port of
 * The limits return to their defaults when a session ends, and setting a default limit also
   sets the limit. In esp32-evse the defaults are applied only at boot, and a changed limit
   stays until the reboot.
+* A new pilot voltage is used after two measurements in a row, and the relay switches on at
+  most 5 times within 1 minute, see [Relay protection](#relay-protection). esp32-evse
+  acted on every single measurement and could switch the relay every 50 ms.
 * `enable` / `available` are restored after reboot by default.
 * The EVSE takes the current and voltage from sensors, any energy meter can be used.
 * The energy meter measures every second (esp32-evse: every 50 ms) and integrates the

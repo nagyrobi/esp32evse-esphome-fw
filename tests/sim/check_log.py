@@ -69,6 +69,20 @@ def main(path: str) -> int:
         "Clear error",
         "Enter A state",
         "LED error off",
+        "SCENARIO: EV switches between B and C quickly",
+        "Enter B1 state",
+        "Enter B2 state",
+        *(
+            ["Enter C2 state", "Set AC relay ON", "Enter B2 state", "Set AC relay OFF"]
+            * 5
+        ),
+        "Relay switched on 5 times within 60s",
+        "Enter E state",
+        "LED error ON",
+        "SCENARIO: clear the relay cycling error",
+        "Clear error",
+        "Enter A state",
+        "LED error off",
         "SCENARIO: END",
     ]
     position = 0
@@ -87,7 +101,8 @@ def main(path: str) -> int:
         default=len(lines),
     )
     end = next(
-        (i for i, line in enumerate(lines) if "SCENARIO: END" in line), len(lines)
+        (i for i in range(last_clear + 1, len(lines)) if "SCENARIO: " in lines[i]),
+        len(lines),
     )
     check(
         not any("Enter E state" in line for line in lines[last_clear:end]),
@@ -121,8 +136,32 @@ def main(path: str) -> int:
     )
 
     # relay switched only in C2 (and off by the force switch off / B2 / A)
-    relay_on = [i for i, line in enumerate(lines) if "Set AC relay ON" in line]
+    cycling = next(
+        (i for i, line in enumerate(lines) if "SCENARIO: EV switches" in line),
+        len(lines),
+    )
+    relay_on = [
+        i for i, line in enumerate(lines[:cycling]) if "Set AC relay ON" in line
+    ]
     check(len(relay_on) == 2, f"relay switched on twice (got {len(relay_on)})")
+
+    # the EV switches between B and C 6 times: the relay switches on 5 times, then the
+    # relay cycling error stops it
+    cycling_end = next(
+        (
+            i
+            for i in range(cycling, len(lines))
+            if "SCENARIO: clear the relay" in lines[i]
+        ),
+        len(lines),
+    )
+    relay_on = [
+        line for line in lines[cycling:cycling_end] if "Set AC relay ON" in line
+    ]
+    check(
+        len(relay_on) == 5,
+        f"relay switched on 5 times by the quickly switching EV (got {len(relay_on)})",
+    )
 
     # session statistics: 6s at 32A and 10s at 10A on 3 x 230V
     match = next(

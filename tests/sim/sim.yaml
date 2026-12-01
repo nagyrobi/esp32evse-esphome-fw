@@ -92,6 +92,22 @@ script:
       - logger.log: "SCENARIO: clear error"
       - button.press: clear_error
       - delay: 2s
+      - logger.log: "SCENARIO: EV switches between B and C quickly"
+      - switch.turn_on: authorized
+      - lambda: id(ev).set_ev_state('B');
+      - delay: 1s
+      - repeat:
+          count: 6
+          then:
+            - lambda: id(ev).set_ev_state('C');
+            - delay: 400ms
+            - lambda: id(ev).set_ev_state('B');
+            - delay: 400ms
+      - logger.log: "SCENARIO: clear the relay cycling error"
+      - lambda: id(ev).set_ev_state('A');
+      - switch.turn_off: authorized
+      - button.press: clear_error
+      - delay: 2s
       - logger.log: "SCENARIO: END"
 
 ev_simulator:

@@ -517,6 +517,7 @@ void Evse::publish_state_() {
         {ERR_PILOT_FAULT_BIT, "pilot_fault"},           {ERR_DIODE_SHORT_BIT, "diode_short"},
         {ERR_RCM_TRIGGERED_BIT, "rcm_triggered"},       {ERR_RCM_SELFTEST_FAULT_BIT, "rcm_selftest_fault"},
         {ERR_TEMPERATURE_HIGH_BIT, "temperature_high"}, {ERR_TEMPERATURE_FAULT_BIT, "temperature_fault"},
+        {ERR_RELAY_CYCLING_BIT, "relay_cycling"},
     };
     std::string errors;
     for (const auto &entry : ERROR_NAMES) {
@@ -541,6 +542,7 @@ void Evse::publish_state_() {
   publish(BINARY_SENSOR_RCM_SELFTEST_FAULT, error & ERR_RCM_SELFTEST_FAULT_BIT);
   publish(BINARY_SENSOR_TEMPERATURE_HIGH, error & ERR_TEMPERATURE_HIGH_BIT);
   publish(BINARY_SENSOR_TEMPERATURE_FAULT, error & ERR_TEMPERATURE_FAULT_BIT);
+  publish(BINARY_SENSOR_RELAY_CYCLING, error & ERR_RELAY_CYCLING_BIT);
   publish(BINARY_SENSOR_ERROR, error != 0);
   publish(BINARY_SENSOR_LIMIT_REACHED, this->core_.is_limit_reached());
   publish(BINARY_SENSOR_PENDING_AUTHORIZATION, this->core_.is_pending_auth());
