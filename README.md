@@ -317,7 +317,7 @@ contactor when the state switches between B2 and C2 quickly, whatever the reason
 charging, with pauses of the vehicle or charging started and stopped by an automation,
 does not reach it.
 
-#### Fast switching between B2 and C2
+#### Avoidance of fast switching between B2 and C2
 
 The state switches between B2 and C2 when the measured pilot high voltage is around the
 9 V / 6 V threshold (`levels[1]`, 2099 mV by default). The levels are the midpoints
