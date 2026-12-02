@@ -114,69 +114,94 @@ The duration of one measurement is logged at boot (`Pilot measurement: 250 sampl
 
 ### Entities
 
-All entities are optional, add only what you need.
+All entities are optional, add only what you need. The entity categories and number
+modes below are defaults, the YAML can change them.
 
-**Numbers** (`platform: evse`). The `default_*` values, the maximum charging current and
-the temperature threshold are persistent (the YAML values above are their factory
-defaults). The charging current starts from its default after boot, like in esp32-evse.
-The limits are for one session and then return to their defaults, see Limits below.
+**Numbers** (`platform: evse`). Persistent values keep their setting after a reboot, the
+YAML values above are their factory defaults. Unless noted, the numbers use the ESPHome
+default `mode: auto`.
 
-| Key | Unit | Range | Persistent |
-|---|---|---|---|
-| `charging_current` | A | 6–63 (≤ maximum), step 0.1 | no |
-| `default_charging_current` | A | 6–63 (≤ maximum), step 0.1 | yes |
-| `maximum_charging_current` | A | 6–63 | yes |
-| `consumption_limit` | Wh | 0–1000000, 0 = off | no |
-| `default_consumption_limit` | Wh | 0–1000000 | yes |
-| `charging_time_limit` | s | 0–2592000, 0 = off | no |
-| `default_charging_time_limit` | s | 0–2592000 | yes |
-| `under_power_limit` | W | 0–65535, 0 = off | no |
-| `default_under_power_limit` | W | 0–65535 | yes |
-| `temperature_threshold` | °C | 40–80 | yes |
+* `charging_current`: A, 6–63 (≤ maximum), step 0.1. Starts from its default after boot,
+  like in esp32-evse.
+* `default_charging_current`: A, 6–63 (≤ maximum), step 0.1. Persistent, config entity
+  category.
+* `maximum_charging_current`: A, 6–63. Persistent, config entity category, input box
+  (`mode: box`).
+* `consumption_limit`: Wh, 0–1000000, 0 = off. Reached when the session energy is above
+  the limit.
+* `default_consumption_limit`: Wh, 0–1000000. Persistent, config entity category.
+* `charging_time_limit`: s, 0–2592000, 0 = off. Reached when the charging time of the
+  session is above the limit.
+* `default_charging_time_limit`: s, 0–2592000. Persistent, config entity category.
+* `under_power_limit`: W, 0–65535, 0 = off. Reached when the power is below the limit for
+  60 s while charging.
+* `default_under_power_limit`: W, 0–65535. Persistent, config entity category.
+* `temperature_threshold`: °C, 40–80. Persistent, config entity category, input box
+  (`mode: box`).
 
-`maximum_charging_current` and `temperature_threshold` are input boxes (`mode: box`) by
-default, the others use the ESPHome default (`mode: auto`).
+**Limits** (consumption, charging time and under power):
 
-**Limits.** While a limit of the session is reached, the `limit_reached` binary sensor is
-on and charging is stopped (C2 → C1). 0 turns a limit off, and a new session starts
-without reached limits.
+* While a limit is reached, the `limit_reached` binary sensor is on and charging is
+  stopped (C2 → C1).
+* The limits apply to one session: the one in progress, or the next one when they are set
+  before the vehicle connects.
+* When the session ends (vehicle unplugged, error or not available), they return to their
+  `default_*` values, so every session starts with the default limits and without reached
+  limits.
+* Setting a default also sets the limit right away.
+* Raising the consumption or the charging time limit (or setting it to 0) allows charging
+  again.
+* The under power limit applies only after the power was above the limit in the session,
+  so a vehicle that has not started to draw power yet (or never draws that much) is not
+  stopped.
+* The 60 s of the under power limit start again each time charging starts, so the vehicle
+  can ramp up after a pause. Unknown power values are ignored.
+* A reached under power limit stays until the end of the session (vehicle unplugged).
 
-* `consumption_limit`: the session energy is above the limit.
-* `charging_time_limit`: the charging time of the session is above the limit.
-* `under_power_limit`: while charging, the power is below the limit for 60 s. It applies
-  only after the power was above the limit in the session, so a vehicle that has not
-  started to draw power yet (or never draws that much) is not stopped. The 60 s start
-  again each time charging starts, so the vehicle can ramp up after a pause. Unknown
-  power values are ignored.
-
-Raising the consumption or the charging time limit (or setting it to 0) allows charging
-again. A reached under power limit stays until the end of the session (vehicle unplugged).
-
-The limits apply to one session: the one in progress, or the next one when they are set
-before the vehicle connects. When the session ends (vehicle unplugged, error or not
-available) they return to their `default_*` values, so every session starts with the
-default limits. Setting a default also sets the limit right away.
-
-**Switches** (`platform: evse`): `enable` (allow charging) and `available` (off = state F,
-config entity category by default). Default `restore_mode: RESTORE_DEFAULT_ON`, use
+**Switches** (`platform: evse`). Default `restore_mode: RESTORE_DEFAULT_ON`, use
 `ALWAYS_ON` to get the esp32-evse behaviour (always enabled after boot).
 
-**Text sensors** (`platform: evse`): `state` (`A`, `B1`, `B2`, `C1`, `C2`, `D1`, `D2`,
-`E`, `F`) and `errors` (comma separated error codes or `none`).
+* `enable`: allow charging.
+* `available`: off = state F. Config entity category.
 
-**Binary sensors** (`platform: evse`): the error codes `pilot_fault`, `diode_short`,
-`rcm_triggered`, `rcm_selftest_fault`, `temperature_high`, `temperature_fault`,
-`relay_cycling` (see [Relay protection](#relay-protection)) and `error` (any error), in the
-diagnostic entity category by default; and `limit_reached`,
-`pending_authorization`, `vehicle_connected` (states B1–D2), `charging` (C2, D2).
+**Text sensors** (`platform: evse`):
 
-**Sensors** (`platform: evse`): `session_energy` (Wh), `session_time` (s),
-`charging_time` (s), and for diagnostics / level calibration `pilot_high_voltage`,
-`pilot_low_voltage` (mV at the ADC input).
+* `state`: `A`, `B1`, `B2`, `C1`, `C2`, `D1`, `D2`, `E` or `F`.
+* `errors`: comma separated error codes, or `none`. Diagnostic entity category.
 
-**Lights** (`platform: evse`): the LEDs driven by the EVSE, directly on a pin (no `output`
-needed), one light per LED with `type: charging` or `type: error` (patterns in
-[States](#states)). They are standard binary lights (`name`, `internal`, triggers...).
+**Binary sensors** (`platform: evse`):
+
+* The error codes, in the diagnostic entity category:
+  * `pilot_fault`: invalid pilot voltage.
+  * `diode_short`: the negative half of the pilot does not reach −12 V (vehicle diode
+    missing or shorted).
+  * `rcm_triggered`: residual current detected.
+  * `rcm_selftest_fault`: the RCM self test failed.
+  * `temperature_high`: above the temperature threshold.
+  * `temperature_fault`: a temperature sensor has no valid value for
+    `temperature_timeout`.
+  * `relay_cycling`: the relay would switch on too often, see
+    [Relay protection](#relay-protection).
+  * `error`: any error (state E).
+* `limit_reached`: a limit of the session is reached.
+* `pending_authorization`: the vehicle is connected and waits for the authorization.
+* `vehicle_connected`: states B1–D2.
+* `charging`: states C2 and D2.
+
+**Sensors** (`platform: evse`):
+
+* `session_energy`: Wh, needs `energy_meter`.
+* `session_time`: s, since the vehicle connected.
+* `charging_time`: s, time in states C2 and D2 in the session.
+* `pilot_high_voltage`, `pilot_low_voltage`: mV at the ADC input, for diagnostics and the
+  calibration of the levels. Diagnostic entity category.
+
+**Lights** (`platform: evse`). The LEDs driven by the EVSE, directly on a pin (no `output`
+needed), with the patterns of [States](#states). They are standard binary lights (`name`,
+`internal`, triggers...).
+
+* `type: charging`: charging LED.
+* `type: error`: error LED.
 
 ```yaml
 light:
@@ -200,12 +225,17 @@ With the inverted pin, the WiFi LED is on while WiFi and Home Assistant are conn
 (like esp32-evse), goes off for 250 ms every 1.5 s while they are not connected (ESPHome
 warning), and blinks fast on errors.
 
-**Button** (`platform: evse`, diagnostic entity category by default): `clear_error` leaves
-the error state now instead of after 60 s (pilot fault, diode short, RCM triggered, RCM
-self test fault) or 5 min (relay cycling). The state machine restarts from state A, so a
-fault that is still present trips again, and after an RCM error the RCM self test runs
-again before charging. After a relay cycling error the relay may switch on 5 times again.
-Temperature errors are not cleared, they clear when the temperature is back to normal.
+**Button** (`platform: evse`):
+
+* `clear_error`: leaves the error state now instead of after 60 s (pilot fault, diode
+  short, RCM triggered, RCM self test fault) or 5 min (relay cycling). Diagnostic entity
+  category.
+  * The state machine restarts from state A, so a fault that is still present trips
+    again.
+  * After an RCM error the RCM self test runs again before charging.
+  * After a relay cycling error the relay may switch on 5 times again.
+  * Temperature errors are not cleared, they clear when the temperature is back to
+    normal.
 
 ### Third party energy meter
 
